@@ -277,6 +277,52 @@ describe('DownloadDialog', () => {
     expect(document.activeElement).toBe(downloadButton());
   });
 
+  it('saves the NSF file itself without rendering', async () => {
+    const { exporter, enqueueToast, onClose } = setup({ settings: { downloadFormat: 'nsf' } });
+    expect(screen.queryByLabelText('Length')).toBeNull();
+    await act(async () => {
+      fireEvent.click(downloadButton());
+    });
+    expect(exporter).not.toHaveBeenCalled();
+    expect(globalThis.fetch).toHaveBeenCalledWith('/music/Bazaar/groove.nsf', expect.anything());
+    const [blob, fileName] = vi.mocked(saveBlob).mock.calls[0];
+    expect(fileName).toBe('homskillet - Groove.nsf');
+    expect(blob.size).toBe(16);
+    expect(enqueueToast).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('disables My mix for NSF and restores it for MP3', () => {
+    const { updateSettings } = setup({ playback: { tempo: 1.1 } });
+    fireEvent.click(screen.getByRole('radio', { name: 'NSF' }));
+    expect(updateSettings).toHaveBeenCalledWith({ downloadFormat: 'nsf' });
+    const mine = screen.getByRole('radio', { name: 'My mix' }) as HTMLInputElement;
+    expect(mine.disabled).toBe(true);
+    expect((screen.getByRole('radio', { name: 'Original' }) as HTMLInputElement).checked).toBe(
+      true
+    );
+    expect(screen.getByText('To keep your mix, choose MP3 or WAV.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'MP3' }));
+    expect(mine.disabled).toBe(false);
+    expect(mine.checked).toBe(true);
+  });
+
+  it('allows an NSF download even when the mix is silent or the length is invalid', () => {
+    const { audio } = setup();
+    fireEvent.change(lengthField(), { target: { value: 'abc' } });
+    act(() =>
+      audio.source.setVoices([
+        voiceInfo(0, 'Square 1', { soloed: true, muted: true, audible: false }),
+        voiceInfo(1, 'Square 2', { audible: false }),
+        voiceInfo(2, 'Triangle', { audible: false }),
+      ])
+    );
+    expect(downloadButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: 'NSF' }));
+    expect(downloadButton().disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('shows an error inline and allows a retry', async () => {
     const { reject, exporter } = setup();
     await act(async () => {

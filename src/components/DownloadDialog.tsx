@@ -1,9 +1,10 @@
 import React, { useContext, useEffect, useRef, useState } from 'react';
 import { END_FADE_MS } from '../audio/constants';
 import {
+  DownloadFormat,
+  downloadFormatOf,
   estimateBytes,
   EXPORT_ARTIST,
-  ExportFormat,
   exportFileName,
   exportSettings,
   formatLength,
@@ -55,7 +56,7 @@ function Segmented<T extends string>({
   disabled,
 }: {
   label: string;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; disabled?: boolean }[];
   value: T;
   onChange: (value: T) => void;
   disabled: boolean;
@@ -65,13 +66,20 @@ function Segmented<T extends string>({
       <legend className="DownloadDialog-label">{label}</legend>
       <div className="DownloadDialog-segmented">
         {options.map((option) => (
-          <label key={option.value} className={value === option.value ? 'is-on' : undefined}>
+          <label
+            key={option.value}
+            className={
+              [value === option.value && 'is-on', option.disabled && 'is-disabled']
+                .filter(Boolean)
+                .join(' ') || undefined
+            }
+          >
             <input
               type="radio"
               name={`DownloadDialog-${label}`}
               value={option.value}
               checked={value === option.value}
-              disabled={disabled}
+              disabled={disabled || option.disabled}
               onChange={() => onChange(option.value)}
             />
             {option.label}
@@ -82,7 +90,10 @@ function Segmented<T extends string>({
   );
 }
 
-/** Modal that renders the current track to an MP3 or WAV with the visitor's mix or the original. */
+/**
+ * Modal that renders the current track to an MP3 or WAV with the visitor's mix or the original,
+ * or saves the song's own NSF file.
+ */
 export default function DownloadDialog({
   title,
   album,
@@ -95,8 +106,8 @@ export default function DownloadDialog({
   const { updateSettings } = useContext(UserContext);
   const { enqueueToast } = useContext(ToastContext);
   const voices = useVoices();
-  const [format, setFormat] = useState<ExportFormat>(
-    settings.downloadFormat === 'wav' ? 'wav' : 'mp3'
+  const [format, setFormat] = useState<DownloadFormat>(() =>
+    downloadFormatOf(settings.downloadFormat)
   );
   const [useMyMix, setUseMyMix] = useState(true);
   const [lengthText, setLengthText] = useState(() =>
@@ -113,11 +124,13 @@ export default function DownloadDialog({
     stereoWidth: sliderValue(sliderOf('stereoWidth'), playback, settings),
     voices,
   };
+  const nsf = format === 'nsf';
   const differs = mixDiffers(mix);
-  const customMix = differs && useMyMix;
+  // An NSF is the song's chip data, so a mix cannot be saved into it.
+  const customMix = differs && useMyMix && !nsf;
   const silent = customMix && mixSilent(mix);
   const lengthMs = parseLength(lengthText);
-  const error = lengthError(lengthMs);
+  const error = nsf ? null : lengthError(lengthMs);
   const rendering = phase.kind === 'rendering';
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -134,42 +147,46 @@ export default function DownloadDialog({
     if (phase.kind === 'rendering') cancelRef.current?.focus();
   }, [phase.kind]);
 
-  const chooseFormat = (next: ExportFormat) => {
+  const chooseFormat = (next: DownloadFormat) => {
     setFormat(next);
     updateSettings({ downloadFormat: next });
   };
 
   const start = async () => {
-    if (lengthMs === null || error || silent) return;
+    if (error || silent || (!nsf && lengthMs === null)) return;
     const controller = new AbortController();
     abortRef.current = controller;
     const { settings: rendererSettings, levels } = exportSettings(customMix ? mix : null);
     const fileName = exportFileName(title, customMix, format);
     setPhase({ kind: 'rendering', progress: 0 });
     try {
-      const response = await fetch(songUrl);
+      const response = await fetch(songUrl, { signal: controller.signal });
       if (!response.ok) throw new Error(`HTTP ${response.status} while fetching the song`);
       const bytes = await response.arrayBuffer();
-      const blob = await exporter(
-        {
-          wasmUrl: new URL(`${import.meta.env.BASE_URL}chip-core.wasm`, window.location.href).href,
-          bytes,
-          path: songUrl,
-          format,
-          lengthMs,
-          settings: rendererSettings,
-          levels,
-          tags: {
-            title: customMix ? `${title} (custom mix)` : title,
-            artist: EXPORT_ARTIST,
-            ...(album ? { album } : {}),
-          },
-        },
-        {
-          signal: controller.signal,
-          onProgress: (progress) => setPhase({ kind: 'rendering', progress }),
-        }
-      );
+      const blob =
+        format === 'nsf'
+          ? new Blob([bytes], { type: 'application/octet-stream' })
+          : await exporter(
+              {
+                wasmUrl: new URL(`${import.meta.env.BASE_URL}chip-core.wasm`, window.location.href)
+                  .href,
+                bytes,
+                path: songUrl,
+                format,
+                lengthMs: lengthMs!,
+                settings: rendererSettings,
+                levels,
+                tags: {
+                  title: customMix ? `${title} (custom mix)` : title,
+                  artist: EXPORT_ARTIST,
+                  ...(album ? { album } : {}),
+                },
+              },
+              {
+                signal: controller.signal,
+                onProgress: (progress) => setPhase({ kind: 'rendering', progress }),
+              }
+            );
       saveBlob(blob, fileName);
       enqueueToast(`Saved ${fileName}`, ToastLevels.INFO);
       onClose();
@@ -179,7 +196,7 @@ export default function DownloadDialog({
     }
   };
 
-  const size = lengthMs === null ? null : estimateBytes(format, lengthMs);
+  const size = nsf || lengthMs === null ? null : estimateBytes(format, lengthMs);
 
   return (
     <div className="DownloadDialog-backdrop" data-modal-layer onClick={close}>
@@ -201,25 +218,35 @@ export default function DownloadDialog({
           options={[
             { value: 'mp3', label: 'MP3' },
             { value: 'wav', label: 'WAV' },
+            { value: 'nsf', label: 'NSF' },
           ]}
           value={format}
           onChange={chooseFormat}
           disabled={rendering}
         />
 
+        {nsf && (
+          <p className="DownloadDialog-note">
+            The song's own NES Sound Format file, as the chip plays it. Opens in NSF players and
+            emulators; it plays the original, with no fixed length.
+          </p>
+        )}
+
         {differs && (
           <>
             <Segmented
               label="Mix"
               options={[
-                { value: 'mine', label: 'My mix' },
+                { value: 'mine', label: 'My mix', disabled: nsf },
                 { value: 'original', label: 'Original' },
               ]}
-              value={useMyMix ? 'mine' : 'original'}
+              value={customMix ? 'mine' : 'original'}
               onChange={(value) => setUseMyMix(value === 'mine')}
               disabled={rendering}
             />
-            <p className="DownloadDialog-note">{mixSummary(mix)}</p>
+            <p className="DownloadDialog-note">
+              {nsf ? 'To keep your mix, choose MP3 or WAV.' : mixSummary(mix)}
+            </p>
             {silent && (
               <p className="DownloadDialog-note DownloadDialog-error" role="alert">
                 Every voice is silent in your mix. Unmute one, or choose Original.
@@ -228,28 +255,30 @@ export default function DownloadDialog({
           </>
         )}
 
-        <div className="DownloadDialog-row">
-          <label className="DownloadDialog-label" htmlFor="DownloadDialog-length">
-            Length
-          </label>
-          <input
-            id="DownloadDialog-length"
-            className="DownloadDialog-length"
-            value={lengthText}
-            onChange={(e) => setLengthText(e.target.value)}
-            disabled={rendering}
-            aria-invalid={error ? true : undefined}
-          />
-          {size !== null && !error && (
-            <span className="DownloadDialog-size">{formatMegabytes(size)}</span>
-          )}
-        </div>
+        {!nsf && (
+          <div className="DownloadDialog-row">
+            <label className="DownloadDialog-label" htmlFor="DownloadDialog-length">
+              Length
+            </label>
+            <input
+              id="DownloadDialog-length"
+              className="DownloadDialog-length"
+              value={lengthText}
+              onChange={(e) => setLengthText(e.target.value)}
+              disabled={rendering}
+              aria-invalid={error ? true : undefined}
+            />
+            {size !== null && !error && (
+              <span className="DownloadDialog-size">{formatMegabytes(size)}</span>
+            )}
+          </div>
+        )}
         {error && (
           <p className="DownloadDialog-note DownloadDialog-error" role="alert">
             {error}
           </p>
         )}
-        {!error && lengthMs !== null && isLongWav(format, lengthMs) && (
+        {!error && format !== 'nsf' && lengthMs !== null && isLongWav(format, lengthMs) && (
           <p className="DownloadDialog-note DownloadDialog-warning" role="status">
             Long WAV: {formatMegabytes(estimateBytes('wav', lengthMs))}. MP3 would be{' '}
             {formatMegabytes(estimateBytes('mp3', lengthMs))}.
@@ -266,9 +295,9 @@ export default function DownloadDialog({
             <>
               <div className="DownloadDialog-progress">
                 <span className="DownloadDialog-progressLabel" aria-live="polite">
-                  Generating {format.toUpperCase()}…
+                  {nsf ? 'Fetching NSF…' : `Generating ${format.toUpperCase()}…`}
                 </span>
-                <progress value={phase.progress} max={1} aria-label="Rendering" />
+                <progress value={nsf ? undefined : phase.progress} max={1} aria-label="Rendering" />
               </div>
               <button ref={cancelRef} className="DownloadDialog-secondary" onClick={close}>
                 Cancel

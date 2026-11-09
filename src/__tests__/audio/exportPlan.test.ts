@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  downloadFormatOf,
   EXPORT_ARTIST,
   estimateBytes,
   exportFileName,
@@ -175,6 +176,18 @@ describe('mix', () => {
     expect(settings).toEqual({ tempo: 1, subBass: 0, stereoWidth: 1, loopForever: false });
     expect(levels.gains).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
     expect(levels.sends).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+});
+
+describe('downloadFormatOf', () => {
+  it.each([
+    ['mp3', 'mp3'],
+    ['wav', 'wav'],
+    ['nsf', 'nsf'],
+    [undefined, 'mp3'],
+    ['flac', 'mp3'],
+  ])('reads %j as %s', (stored, expected) => {
+    expect(downloadFormatOf(stored)).toBe(expected);
   });
 });
 
