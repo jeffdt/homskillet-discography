@@ -72,6 +72,12 @@
   color: var(--accent);
 }
 
+.DownloadDialog-segmented label.is-disabled {
+  cursor: not-allowed;
+  color: var(--neutral2);
+  opacity: 0.5;
+}
+
 .DownloadDialog-segmented label:focus-within {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -179,7 +185,7 @@
 }
 
 .DownloadDialog-secondary:hover,
-.DownloadDialog-segmented label:hover {
+.DownloadDialog-segmented label:not(.is-disabled):hover {
   color: var(--accent);
 }
 

@@ -5,8 +5,16 @@ import { CHANNEL_LEVELS } from '../../components/mixer/channelLevels';
 import { formatPercent, MIXER_SLIDERS } from '../../components/mixer/mixerControls';
 import { mixOf } from '../../components/mixer/voiceMix';
 
-/** File formats a track can be downloaded as. */
+/** Audio formats a track is rendered to. */
 export type ExportFormat = 'mp3' | 'wav';
+
+/** File formats a track can be downloaded as: a rendered ExportFormat, or the song's own NSF. */
+export type DownloadFormat = ExportFormat | 'nsf';
+
+/** Reads a stored download format, falling back to MP3. */
+export function downloadFormatOf(value: unknown): DownloadFormat {
+  return value === 'wav' || value === 'nsf' ? value : 'mp3';
+}
 
 export const EXPORT_SAMPLE_RATE = 48000;
 export const MP3_KBPS = 320;
@@ -162,7 +170,7 @@ export function sanitizeFileName(name: string): string {
 }
 
 /** "homskillet - Title.ext", with " (custom mix)" for a mix that differs from the original. */
-export function exportFileName(title: string, customMix: boolean, format: ExportFormat): string {
+export function exportFileName(title: string, customMix: boolean, format: DownloadFormat): string {
   const suffix = customMix ? ' (custom mix)' : '';
   return `${sanitizeFileName(`${EXPORT_ARTIST} - ${title}${suffix}`)}.${format}`;
 }
